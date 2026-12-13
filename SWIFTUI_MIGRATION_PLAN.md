@@ -1,6 +1,6 @@
-# MicroOps SwiftUI Migration Plan (MVVM Architecture)
+# MicroOps SwiftUI Migration Plan (MVVM Architecture — Rental Only)
 
-> **Scope:** Single-user native SwiftUI app (full feature access, no profile/PIN switcher) with multi-user-ready architecture, migrating the **4 active sidebar features** from the Vue 3 + Pinia + Firebase web app: **Dashboard**, **Finance**, **Sales & Orders**, and **Products**.
+> **Scope:** Single-user native SwiftUI app (full feature access, no profile/PIN switcher) with multi-user-ready architecture, focused exclusively on **Rental** products & orders across the **4 active sidebar features** from the Vue 3 + Pinia + Firebase web app: **Dashboard**, **Finance**, **Sales & Orders**, and **Products**.
 
 ---
 
@@ -11,6 +11,7 @@
 | **Architecture** | Pinia stores + Vue composables + SFC views | **MVVM** (`@Observable` ViewModels + Protocol-backed Repositories + pure SwiftUI Views) |
 | **Auth & Users** | Firebase Auth + Netflix-style `/select-profile` + 4-digit PIN + role-gated routes/sidebar | **Single-user direct login/signup** with full access (`Owner`); **no profile picker or PIN gate** |
 | **Multi-User Scalability** | Coupled to `authStore.user.role` and `SelectProfile.vue` | Abstracted behind `SessionContext`, `BusinessScope`, and `FeatureAccessPolicy` so multi-user can be re-enabled additively |
+| **Product Domain** | Services + Rentals (`type: 'Service' | 'Rental'`) | **Rental-only** (`type: "Rental"`). Service creation, scheduling, and service order lifecycles are excluded |
 | **Core Scope** | 4 active sidebar modules (`Dashboard`, `Finance`, `Sales & Orders`, `Products`) + hidden `Customers` / `Discounts` | **4 primary tabs/sidebar sections** (`Dashboard`, `Finance`, `Sales & Orders`, `Products`) + lightweight supporting read-only hooks for `Customers`/`Discounts` in Sales POS |
 | **Backend & Storage** | Firebase Auth, Cloud Firestore (`vuefire`), Firebase Storage | `firebase-ios-sdk` (`FirebaseAuth`, `FirebaseFirestore`, `FirebaseStorage`) with `AsyncStream` real-time listeners |
 | **Charts & PDF** | `chart.js` + `jspdf` / `jspdf-autotable` | Native **Swift Charts** (`BarMark`, `LineMark`, `AreaMark`, `SectorMark`) + **`UIGraphicsPDFRenderer` / `PDFKit`** + native `ShareLink` |
@@ -126,8 +127,8 @@ MicroOps/
 ├── Domain/
 │   ├── Models/
 │   │   ├── BusinessProfile.swift
-│   │   ├── Product.swift              # Service & Rental models + ProductCategorySettings
-│   │   ├── Order.swift                # Order, OrderItem, OrderStatus, PaymentStatus, PaymentMethod
+│   │   ├── Product.swift              # Rental item model + ProductCategorySettings
+│   │   ├── Order.swift                # Rental Order, OrderItem, OrderStatus, PaymentStatus, PaymentMethod
 │   │   ├── LedgerEntry.swift          # Manual + auto-derived Sale income, ExpenseGroup
 │   │   ├── Customer.swift             # Lightweight supporting model for POS selection
 │   │   └── Discount.swift             # Lightweight supporting model for POS calculations
@@ -177,12 +178,11 @@ MicroOps/
 │   │   ├── SalesView.swift
 │   │   └── Components/
 │   │       ├── OrderRowView.swift
-│   │       ├── NewOrderPOSView.swift  # Step 1: Catalog + Cart + Payment Method + Discount/Partial
+│   │       ├── NewOrderPOSView.swift  # Step 1: Rental Catalog + Cart + Payment Method + Discount/Partial
 │   │       ├── AwaitingPaymentView.swift # Step 2: QRIS QR / Card Terminal prompt
 │   │       ├── OrderReceiptView.swift # Step 3 / View Receipt + PDF + ShareLink
 │   │       ├── AllOrdersSheet.swift
-│   │       ├── CollectFinalPaymentSheet.swift
-│   │       └── CompleteServiceSheet.swift
+│   │       └── CollectFinalPaymentSheet.swift
 │   │
 │   └── Products/                      # [Sidebar Feature 4]
 │       ├── ProductsViewModel.swift
@@ -191,7 +191,7 @@ MicroOps/
 │       └── Components/
 │           ├── ProductRowView.swift
 │           ├── AllProductsSheet.swift
-│           ├── ProductFormView.swift  # Full-screen Add / Edit (matches ProductFormScreen.vue)
+│           ├── ProductFormView.swift  # Full-screen Add / Edit Rental item (matches ProductFormScreen.vue)
 │           └── CategoryChipEditor.swift
 ```
 
@@ -199,7 +199,7 @@ MicroOps/
 
 ## 4. Domain Models & Firestore Schema Mapping
 
-Exact field parity with the Vue app ensures both platforms can share the same Firebase project seamlessly.
+Exact field parity with the Vue app ensures both platforms can share the same Firebase project safely, while scoping the SwiftUI UI and business logic to **Rentals only**.
 
 ### 4.1 `Product` (`businesses/{bizId}/products/{id}`)
 | Swift Property | Firestore Key | Type | Notes |
@@ -207,30 +207,30 @@ Exact field parity with the Vue app ensures both platforms can share the same Fi
 | `id` | `@DocumentID` | `String?` | Firestore document ID |
 | `name` | `name` | `String` | Required |
 | `sku` | `sku` | `String` | Optional, uppercased in UI |
-| `price` | `price` | `Double` | Rate (Rental) or Price (Service) |
-| `type` | `type` | `ProductType` | `"Service"` \| `"Rental"` |
+| `price` | `price` | `Double` | Rental base rate |
+| `type` | `type` | `String` | Always written as `"Rental"`. Repository filters incoming items to `type == "Rental"` so any legacy `"Service"` docs in Firestore are ignored |
 | `category` | `category` | `String` | Default `"General"` |
 | `customStatus` | `customStatus` | `String?` | Optional warning tag (e.g. `"Under Repair"`) |
 | `imageUrl` | `imageUrl` | `String?` | Storage URL (`business/{bizId}/products/{id}/image.jpg`) |
-| `rateUnit` | `rateUnit` | `RateUnit?` | `"hour"` \| `"day"` (Sales also converts to `"month"`) |
-| `maxDuration` | `maxDuration` | `Int?` | Rental max duration |
+| `rateUnit` | `rateUnit` | `RateUnit` | `"hour"` \| `"day"` (Sales POS also converts to `"month"`) |
+| `maxDuration` | `maxDuration` | `Int?` | Max rental duration |
 | `stock` | `stock` | `Int` | Rental units available (default `0`) |
-| `rentalStatus` | `rentalStatus` | `RentalStatus?` | `"Available"` \| `"Rented"` |
-| `serviceDuration` | `serviceDuration` | `Int?` | Optional estimated duration |
-| `serviceDurationUnit` | `serviceDurationUnit` | `DurationUnit?` | `"hour"` \| `"day"` |
-| `defaultNotes` | `defaultNotes` | `String?` | Pre-fills `serviceNotes` in POS |
+| `rentalStatus` | `rentalStatus` | `RentalStatus` | `"Available"` \| `"Rented"` (defaults to `"Available"`) |
 | `createdAt` / `updatedAt` | `createdAt` / `updatedAt` | `Date?` | Server timestamps |
 
-> **Category settings doc:** `businesses/{bizId}/settings/products` -> `categories: [String]` (default `["General", "Equipment", "Cleaning", "Consulting"]`).
+> **Excluded Service fields:** `serviceDuration`, `serviceDurationUnit`, and `defaultNotes` are omitted from the SwiftUI domain model and form.
+>
+> **Category settings doc:** `businesses/{bizId}/settings/products` -> `categories: [String]` (default `["General", "Equipment"]` if missing, while preserving any existing custom categories in Firestore).
 
 ### 4.2 `Order` & `OrderItem` (`businesses/{bizId}/orders/{id}`)
-- **`Order` fields:** `orderNumber` (`"#<5 digits>"`), `customerName` (default `"Walk-in Customer"`), `customerId`, `items: [OrderItem]`, `subtotal` (`subtotalRaw`), `lineDiscountsTotal`, `discountId`, `discountName`, `discountType`, `discountValue`, `discountAmount`, `total`, `paidAmount`, `remainingAmount`, `status` (`Active`, `Return Due`, `Scheduled`, `In Progress`, `Completed`, `Processing`, `Cancelled`), `hasRentals`, `hasServices`, `serviceNotes`, `completionNote`, `paymentMethod` (`Cash`, `QRIS`, `Card`), `finalPaymentMethod`, `paymentStatus` (`Paid`, `Partial`), `partialPercent`, `createdAt`, `updatedAt`, `completedAt`, `settledAt`.
-- **`OrderItem` fields:** `productId`, `name`, `sku`, `qty`, `price`, `rawSubtotal`, `lineDiscountAmount`, `subtotal`, `productDiscount` (`name`, `amount`), `isRental`, `rateUnit`, `duration`, `rentalStartAt`, `rentalEndAt`, `isService`, `scheduledAt`, `estimatedDuration`.
+- **`Order` fields:** `orderNumber` (`"#<5 digits>"`), `customerName` (default `"Walk-in Customer"`), `customerId`, `items: [OrderItem]`, `subtotal` (`subtotalRaw`), `lineDiscountsTotal`, `discountId`, `discountName`, `discountType`, `discountValue`, `discountAmount`, `total`, `paidAmount`, `remainingAmount`, `status` (`Active`, `Return Due`, `Completed`, plus read-only decode fallback for `Processing`/`Cancelled`), `hasRentals` (always `true` for newly created orders), `paymentMethod` (`Cash`, `QRIS`, `Card`), `finalPaymentMethod`, `paymentStatus` (`Paid`, `Partial`), `partialPercent`, `createdAt`, `updatedAt`, `completedAt`, `settledAt`.
+- **`OrderItem` fields:** `productId`, `name`, `sku`, `qty` (always `1` per rental line), `price` (effective rate for chosen billing unit), `rawSubtotal`, `lineDiscountAmount`, `subtotal`, `productDiscount` (`name`, `amount`), `isRental` (`true`), `rateUnit` (`"hour"` | `"day"` | `"month"`), `duration` (`Int`), `rentalStartAt` (`Date`), `rentalEndAt` (`Date`).
+- **Excluded Service fields:** `hasServices`, `serviceNotes`, `completionNote`, `isService`, `scheduledAt`, `estimatedDuration`.
 
 ### 4.3 `LedgerEntry` (`businesses/{bizId}/ledger/{id}`)
 - **Manual entry fields:** `type` (`"income"` \| `"expense"`), `category`, `remarks`, `amount: Double`, `date` (`"YYYY-MM-DD"`), `receiptUrl`, `loggedByName`, `loggedById`, `createdAt`.
 - **Auto-derived Sales Income (in-memory only, read-only):** Mapped from `orders` where `paymentStatus == "Paid"`:
-  - `id = "sale-\(order.id)"`, `type = .income`, `category = "Product Sales"`, `remarks = "\(order.orderNumber) · \(order.customerName)"`, `amount = order.total`, `origin = .sale`, `isReadOnly = true`.
+  - `id = "sale-\(order.id)"`, `type = .income`, `category = "Rental Sales"` (or `"Product Sales"` for web parity), `remarks = "\(order.orderNumber) · \(order.customerName)"`, `amount = order.total`, `origin = .sale`, `isReadOnly = true`.
 
 ---
 
@@ -252,14 +252,14 @@ Exact field parity with the Vue app ensures both platforms can share the same Fi
 - **Dependencies:** `OrderRepository` (live stream), `FinanceRepository` (live stream).
 - **KPIs (computed reactively):**
   1. **Total Revenue:** Sum of `order.total` for all orders where `paymentStatus == .paid`.
-  2. **Net Profit:** `financeTotalIncome - financeTotalExpenses` (where `financeTotalIncome` includes paid sales orders + manual ledger income).
+  2. **Net Profit:** `financeTotalIncome - financeTotalExpenses` (where `financeTotalIncome` includes paid rental orders + manual ledger income).
   3. **Total Orders:** Count of all orders.
   - *Note:* `CurrencyFormatter.compact(value)` formats `>= 1,000,000` as `Rp X.XM`, `>= 1,000` as `Rp X.XK`, matching `Dashboard.vue`.
 - **Chart Datasets (computed):**
   1. **Revenue vs Expenses (Last 6 Months):** Array of last 6 calendar months (`label`, `revenue` from paid orders, `expenses` from ledger expenses).
   2. **Daily Sales Trend (Last 14 Days):** 14 daily buckets summing `order.total` for paid orders.
-  3. **Top 5 Products by Revenue:** Aggregate item `subtotal` (fallback `price * qty`) across paid orders, sort descending, take top 5.
-  4. **Order Status Distribution:** Counts for `["Paid", "Processing", "Active", "Cancelled"]` matching `(order.paymentStatus == status) || (order.status == status)`.
+  3. **Top 5 Rental Items by Revenue:** Aggregate item `subtotal` (fallback `price * qty`) across paid orders, sort descending, take top 5.
+  4. **Order Status Distribution:** Counts for `["Paid", "Active", "Return Due", "Cancelled"]` matching `(order.paymentStatus == status) || (order.status == status)` (or `["Paid", "Processing", "Active", "Cancelled"]` if strict parity with legacy web orders is needed).
 
 #### SwiftUI Views (`Swift Charts`)
 - **KPI Grid:** 3-column (`LazyVGrid` adaptive) cards (`Total Revenue`, `Net Profit` turning red when negative, `Total Orders`).
@@ -274,6 +274,9 @@ Exact field parity with the Vue app ensures both platforms can share the same Fi
 
 #### ViewModel (`FinanceViewModel`)
 - **Dependencies:** `FinanceRepository`, `OrderRepository`, `StorageService`, `SessionContext`.
+- **Category Lists:**
+  - Income: `["Rental Income", "Investment Returns", "Refunds Received", "Other Income"]` (+ custom `+ Add New Category`).
+  - Expenses: `["Bills & Utilities", "Rent / Mortgage", "Salaries", "Marketing", "Equipment", "Maintenance", "Transport", "Insurance", "Other Expenses"]` (+ custom).
 - **Merged State:**
   - `allIncome`: `[salesIncome, manualIncome]` sorted descending by `createdAt ?? parsed(date)`.
   - `allExpenses`: `manualExpenses` sorted descending.
@@ -301,10 +304,10 @@ Exact field parity with the Vue app ensures both platforms can share the same Fi
 ### Feature 3: Sales & Orders (`src/modules/sales/`)
 **Web sources:** `Sales.vue`, `sales.js`
 
-> **Important cross-module note:** Even though `Customers` and `Discounts` tabs are hidden from the sidebar, `Sales.vue` consumes `customers` and `discounts` collections for POS selection, exclusive customer discounts, product-level discounts, and partial-payment eligibility. Include a lightweight read-only `SupportingPOSRepository` (streaming `businesses/{bizId}/customers` and `businesses/{bizId}/discounts`) so existing Firestore POS rules work identically, with graceful fallback to `"Walk-in Customer"` and `0` discounts when empty.
+> **Important cross-module note:** Even though `Customers` and `Discounts` tabs are hidden from the sidebar, `Sales.vue` consumes `customers` and `discounts` collections for POS selection, exclusive customer discounts, item-level discounts, and partial-payment eligibility. Include a lightweight read-only `SupportingPOSRepository` (streaming `businesses/{bizId}/customers` and `businesses/{bizId}/discounts`) so existing Firestore POS rules work identically, with graceful fallback to `"Walk-in Customer"` and `0` discounts when empty.
 
 #### ViewModels (`SalesViewModel` & `NewOrderViewModel`)
-- **`SalesViewModel` (Orders List & Lifecycle):**
+- **`SalesViewModel` (Rental Orders List & Lifecycle):**
   - Streams `orders` sorted descending by `updatedAt ?? createdAt`; shows latest 15 on main screen + `AllOrdersSheet` with search (`orderNumber`, `customerName`).
   - **Live Rental Countdown Timer:** `TimelineView(.periodic(from: .now, by: 1))` or 1-second `Timer` in `SalesViewModel`. For every `Active` rental order, checks `rentalEndAt`:
     - Displays `Xh Ym Zs` (or `Ym Zs`).
@@ -312,26 +315,27 @@ Exact field parity with the Vue app ensures both platforms can share the same Fi
       - Sets order `status` to `"Return Due"` if `paymentStatus == .partial`, else `"Completed"` (with `completedAt`).
       - Resets each rental item's product `rentalStatus` back to `"Available"`.
   - **Collect Final Payment (`Return Due` orders):** Opens `CollectFinalPaymentSheet` showing Total, Deposit Paid, Balance Due, payment method (`Cash`, `QRIS`, `Card`) + Business QRIS QR image if `QRIS` selected; confirms -> sets `status = "Completed"`, `paymentStatus = "Paid"`, `remainingAmount = 0`, `finalPaymentMethod`, `completedAt`.
-  - **Settle Partial Balance (non-rental `Partial` orders):** Sets `paymentStatus = "Paid"`, `remainingAmount = 0`, `settledAt`.
-  - **Service Order Lifecycle:**
-    - `Scheduled` -> tap advance -> `"In Progress"`.
-    - `In Progress` -> tap advance -> opens `CompleteServiceSheet` with optional `completionNote` -> sets `status = "Completed"`, `completionNote`, `completedAt`.
-- **`NewOrderViewModel` (3-Step POS Flow):**
-  - **Step 1 — Catalog & Cart:**
+  - **Settle Partial Balance (any remaining `Partial` order):** Sets `paymentStatus = "Paid"`, `remainingAmount = 0`, `settledAt`.
+- **`NewOrderViewModel` (3-Step Rental POS Flow):**
+  - **Step 1 — Rental Catalog & Cart:**
     - Optional customer picker (`Walk-in Customer` or existing customer).
-    - Type tabs (`All`, `Service`, `Rental`) + dynamic Category chips (from `settings/products` filtered to categories currently used by products).
-    - **Rental Cart Rules:** Toggle reserve (if `rentalStatus != "Rented"`), billing unit (`hour`, `day`, `month`), duration (`1...maxDuration`), rate conversion (`getEffectiveRate`: `hour->day = *24`, `hour->month = *24*30`, `day->month = *30`).
-    - **Service Cart Rules:** Quantity stepper (`0...`), optional `scheduledAt` `DatePicker`, auto-populates `serviceNotes` from `product.defaultNotes` on first add.
+    - **No product-type tabs needed** (all items are Rentals); keep dynamic Category chips (from `settings/products` filtered to categories currently used by rental products).
+    - **Rental Cart Rules:**
+      - If `product.rentalStatus == "Rented"`, card shows `"Currently Rented"` and reservation is disabled.
+      - Otherwise toggle `Reserve` / `✓ Reserved` (`qty = 1`).
+      - Billing unit segmented control (`Hr`, `Day`, `Mo` -> `hour`, `day`, `month`).
+      - Duration stepper/input (`1...(product.maxDuration ?? 999)`).
+      - Rate conversion (`getEffectiveRate`): `hour->day = *24`, `hour->month = *24*30`, `day->month = *30`.
     - **Discounts:** Auto-applies `productDiscountMap[productId]` per line item; if a registered customer is selected, unlocks Order Discount picker (order-level discounts where `productId == nil` and `customerId == nil || customerId == selectedCustomerId`).
-    - **Partial Payment:** Unlocked only when `hasRentalItems && selectedCustomerId != nil`; slider `10%...90%` step `5%` (default `50%`).
-    - **Item Status Warnings:** Displays amber warning banner if any cart item has non-empty `customStatus`.
+    - **Partial Payment:** Unlocked when `selectedCustomerId != nil` (since every cart item is a rental); slider `10%...90%` step `5%` (default `50%`).
+    - **Item Status Warnings:** Displays amber warning banner if any reserved item has non-empty `customStatus`.
     - **Checkout Action:** `Cash` submits order immediately and jumps to **Step 3**; `QRIS` or `Card` advances to **Step 2**.
   - **Step 2 — Awaiting Payment (`QRIS` / `Card`):**
     - `QRIS`: Renders `businesses/{bizId}.qrisQrUrl` (via `AsyncImage`) and `accountName`.
     - `Card`: Terminal tap/insert prompt.
-    - `Payment Received` button calls `createOrder`, updates rental products to `rentalStatus = "Rented"`, and transitions to **Step 3**.
+    - `Payment Received` button calls `createOrder` (`status: "Active"`, `hasRentals: true`, computes `rentalStartAt` & `rentalEndAt` using `hour: 3600s`, `day: 86400s`, `month: 30 * 86400s`), updates each reserved product to `rentalStatus = "Rented"`, and transitions to **Step 3**.
   - **Step 3 — Receipt (`OrderReceiptView`):**
-    - Styled thermal-receipt card (teal `#004D40` header, PAID/PARTIAL pill, scalloped/dashed divider, line items with rental/service/discount metadata, totals, `serviceNotes`/`completionNote`).
+    - Styled thermal-receipt card (teal `#004D40` header, PAID/PARTIAL pill, scalloped/dashed divider, rental line items showing `duration rateUnit(s) × price/rateUnit`, item/order discounts, `Total`, `Paid Now`, and `Balance Due` banner if partial).
     - **Export PDF (`ReceiptPDFBuilder`):** 80mm-equivalent receipt PDF + **Share (`ShareLink`)** using native iOS share sheet.
 
 ---
@@ -340,18 +344,23 @@ Exact field parity with the Vue app ensures both platforms can share the same Fi
 **Web sources:** `Products.vue`, `ProductFormScreen.vue`, `products.js`, `useProductCategories.js`
 
 #### ViewModels (`ProductsViewModel` & `ProductFormViewModel`)
-- **`ProductsViewModel` (Catalog List):**
-  - Streams `businesses/{bizId}/products`, sorted descending by `updatedAt ?? createdAt`.
+- **`ProductsViewModel` (Rental Catalog List):**
+  - Streams `businesses/{bizId}/products` filtered to `type == "Rental"`, sorted descending by `updatedAt ?? createdAt`.
   - Shows latest 15 on main screen + `AllProductsSheet` for full list.
-  - Displays thumbnail (`AsyncImage` or colored 2-letter initials fallback), name, SKU, category badge, `customStatus` warning pill, type badge (`Service` / `Rental`), price (`/ rateUnit` for rentals), and availability (`Available` / `Rented` for Rental; `~X hr(s)/day(s)` for Service).
-- **`ProductFormViewModel` (Full-Screen Add & Edit):**
-  - Mirrors `ProductFormScreen.vue` with pinned bottom CTA (`Save item` / `Save changes`) and floating close button.
+  - Displays thumbnail (`AsyncImage` or colored 2-letter initials fallback), name, SKU, category badge, `customStatus` warning pill, rate (`/ rateUnit`), and availability badge (`Available` in green / `Rented` in amber).
+- **`ProductFormViewModel` (Full-Screen Add & Edit Rental Item):**
+  - Mirrors `ProductFormScreen.vue` with pinned bottom CTA (`Save item` / `Save changes`) and floating close button, **dedicated exclusively to Rentals** (no `Service` vs `Rental` type switcher).
   - **Photo Picker (`PhotosPicker`):** Compresses image to JPEG (`maxWidth = 800`, `quality = 0.85`), uploads to `business/{bizId}/products/{productId}/image.jpg`, updates `imageUrl`. Supports removing existing image.
-  - **Item Type Toggle:** `Service` vs `Rental`.
   - **Category Manager:** Interactive chip selector + inline `+ Add` / `×` delete synced to `businesses/{bizId}/settings/products`.
-  - **Shared Fields:** `name` (required), `price` / `rate` (required), `sku` (optional), `customStatus` (optional).
-  - **Rental-Specific Fields:** `rateUnit` (`Per hour` / `Per day`), `maxDuration`, `stock` ("Units available"). Automatically sets `rentalStatus = "Available"` on creation.
-  - **Service-Specific Fields:** `serviceDurationUnit` (`Per hour` / `Per day`), `serviceDuration`, `defaultNotes`.
+  - **Rental Fields:**
+    - `name` (required)
+    - `price` — labeled `Rate (Rp)` (required)
+    - `sku` (optional, uppercased)
+    - `customStatus` (optional warning note, e.g. `"Under Repair"`)
+    - `rateUnit` (`Per hour` / `Per day`)
+    - `maxDuration` (`Max duration (hrs / days)`)
+    - `stock` (`Units available`)
+  - **Create Behavior:** Automatically sets `type = "Rental"` and `rentalStatus = "Available"`.
   - **Delete Item (Edit mode):** Confirmation alert -> deletes Firestore document.
 
 ---
@@ -364,7 +373,7 @@ Even though the focus is the 4 sidebar features, the app needs a clean entry pat
    - On launch/login, `AuthService` listens to `Auth.auth().addStateDidChangeListener`, fetches `businesses/{uid}` + `profiles/owner` (falling back to a synthesized `Owner` profile if `profiles/owner` doesn't exist), and populates `SessionContext`.
 2. **`OnboardingView`:**
    - Shown only when `businessProfile.onboardingCompleted == false`.
-   - Collects `Business Name` (required), `Address`, `Phone`, `Website`; saves `businessTypes: ["service", "rental"]`, `currency: "IDR"`, `onboardingCompleted: true`.
+   - Collects `Business Name` (required), `Address`, `Phone`, `Website`; saves `businessTypes: ["rental"]`, `currency: "IDR"`, `onboardingCompleted: true`.
 3. **`BusinessSettingsSheet` (Accessible from Shell Header):**
    - Allows editing business name, address, phone, website, logo, QRIS QR image & account details (since `Sales` Step 2 and `Finance` PDF report read these), appearance preference (System/Light/Dark), and Sign Out.
    - *Explicitly excluded in Phase 1:* Staff management CRUD (`addStaff`, `deleteStaff`) and `SelectProfileView`.
@@ -379,25 +388,26 @@ Even though the focus is the 4 sidebar features, the app needs a clean entry pat
 - Implement `SessionContext`, `FeatureAccessPolicy` (`UnrestrictedAccessPolicy`), and `AuthService` + `LoginView` / `SignupView` / `OnboardingView`.
 
 ### Phase 2: Domain Models & Firestore Repositories
-- Implement `Codable` models (`BusinessProfile`, `Product`, `Order`, `OrderItem`, `LedgerEntry`, `Customer`, `Discount`) with unit tests verifying Firestore serialization/deserialization against real web documents.
+- Implement `Codable` models (`BusinessProfile`, `Product` [Rental], `Order`, `OrderItem`, `LedgerEntry`, `Customer`, `Discount`) with unit tests verifying Firestore serialization/deserialization against real web documents (including gracefully ignoring/decoding any legacy `Service` records).
 - Implement `AsyncStream`-based repositories (`ProductRepository`, `OrderRepository`, `FinanceRepository`, `BusinessRepository`, `SupportingPOSRepository`) with mock implementations for SwiftUI Previews.
 
 ### Phase 3: Feature Implementation (Ordered by Dependency)
-1. **Products** (`ProductsView`, `AllProductsSheet`, `ProductFormView` + photo upload + category settings).
-2. **Sales & Orders** (`SalesView`, `NewOrderPOSView`, `AwaitingPaymentView`, `OrderReceiptView`, `ReceiptPDFBuilder`, live rental countdown & service advancement, `CollectFinalPaymentSheet`, `CompleteServiceSheet`).
+1. **Products** (`ProductsView`, `AllProductsSheet`, `ProductFormView` for Rentals + photo upload + category settings).
+2. **Sales & Orders** (`SalesView`, `NewOrderPOSView`, `AwaitingPaymentView`, `OrderReceiptView`, `ReceiptPDFBuilder`, live rental countdown, `CollectFinalPaymentSheet`).
 3. **Finance** (`FinanceView`, `ExpenseBreakdownGrid`, `AddLedgerEntrySheet`, `LedgerEntryDetailSheet`, `AllLedgerEntriesSheet`, `FinancialReportPDFBuilder`).
 4. **Dashboard** (`DashboardView`, KPI cards, 4 Swift Charts views reading live `OrderRepository` + `FinanceRepository` streams).
 
 ### Phase 4: Polish, Parity Verification & Testing
-- Unit tests for `NewOrderViewModel` (rate conversions, line/order discounts, partial deposit math), `FinanceViewModel` (sale auto-income merge, expense grouping), and `DashboardViewModel` (6-month & 14-day bucket alignment).
+- Unit tests for `NewOrderViewModel` (rental rate conversions, line/order discounts, partial deposit math, `rentalEndAt` calculation), `FinanceViewModel` (sale auto-income merge, expense grouping), and `DashboardViewModel` (6-month & 14-day bucket alignment).
 - Verify Dark Mode across all charts, cards, and modals; verify iPhone (`TabView`) and iPad (`NavigationSplitView`) responsive layouts.
 - Cross-check live writes from iOS against the existing Vue web app on the same Firebase project.
 
 ---
 
 ## 8. Key Risks & Parity Pitfalls to Watch
-1. **Rental `stock` vs `rentalStatus`:** In `Sales.vue`, `toggleRental` treats rentals as a single-unit toggle gated by `rentalStatus == "Rented"`, even though `ProductFormScreen.vue` has a `stock` ("Units available") field. Keep the exact web behavior (`rentalStatus` toggle) in Phase 1 so web and iOS stay consistent.
-2. **Rental `month` Billing Unit:** `ProductFormScreen.vue` only lets the user configure `rateUnit` as `hour` or `day`, while `Sales.vue` allows selecting `hour`, `day`, or `month` at checkout and converts rates (`* 24`, `* 30`, `* 720`). Replicate `getEffectiveRate` in `NewOrderViewModel` verbatim.
-3. **Order `status` vs `paymentStatus` in Dashboard Chart 4:** `useDashboardAnalytics.js` counts an order under `['Paid', 'Processing', 'Active', 'Cancelled']` if **either** `order.paymentStatus == s` **or** `order.status == s` (so a `Completed` + `Paid` order counts toward `"Paid"`, and an `Active` + `Paid` rental counts toward both `"Paid"` and `"Active"`). Preserve this exact semantics in `DashboardViewModel` if strict parity with the web chart is desired.
-4. **Firestore Legacy QR Keys:** Read `qrisQrUrl` with fallback to `duitnowQrUrl`, and `qrisId` with fallback to `duitnowId`, matching `Sales.vue` and `BusinessProfile.vue`.
-5. **Currency Rounding:** `useCurrency.js` formats `Rp` with `Math.round` and `id-ID` thousand separators (`.` in Indonesian locale). Use `Locale(identifier: "id_ID")` with `maximumFractionDigits = 0` in `CurrencyFormatter`.
+1. **Legacy `Service` Documents in Existing Firestore:** If the shared Firebase project already contains `Service` products or `Scheduled`/`In Progress` service orders from the web app, `ProductRepository` should filter `type == "Rental"` on read, while `Order` decoding should allow unknown/legacy status strings gracefully so existing orders don't crash decoding (and still contribute accurately to Dashboard/Finance totals).
+2. **Rental `stock` vs `rentalStatus`:** In `Sales.vue`, `toggleRental` treats rentals as a single-unit toggle gated by `rentalStatus == "Rented"`, even though `ProductFormScreen.vue` has a `stock` ("Units available") field. Keep the exact web behavior (`rentalStatus` toggle) in Phase 1 so web and iOS stay consistent.
+3. **Rental `month` Billing Unit:** `ProductFormScreen.vue` only lets the user configure `rateUnit` as `hour` or `day`, while `Sales.vue` allows selecting `hour`, `day`, or `month` at checkout and converts rates (`* 24`, `* 30`, `* 720`). Replicate `getEffectiveRate` in `NewOrderViewModel` verbatim.
+4. **Order `status` vs `paymentStatus` in Dashboard Chart 4:** `useDashboardAnalytics.js` counts an order under `['Paid', 'Processing', 'Active', 'Cancelled']` if **either** `order.paymentStatus == s` **or** `order.status == s`. For a rental-only app, decide whether to keep `'Return Due'` instead of `'Processing'` in Chart 4.
+5. **Firestore Legacy QR Keys:** Read `qrisQrUrl` with fallback to `duitnowQrUrl`, and `qrisId` with fallback to `duitnowId`, matching `Sales.vue` and `BusinessProfile.vue`.
+6. **Currency Rounding:** `useCurrency.js` formats `Rp` with `Math.round` and `id-ID` thousand separators (`.` in Indonesian locale). Use `Locale(identifier: "id_ID")` with `maximumFractionDigits = 0` in `CurrencyFormatter`.
